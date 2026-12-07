@@ -23,7 +23,24 @@ def make_attention_mask(
         `s <= cache_index + t`.
     """
     # BEGIN Part 3.1
-    raise NotImplementedError("Implement Part 3.1")
+    max_seq_len = cache_valid_mask.shape[1]
+    
+    key_positions = jnp.arange(max_seq_len) # (S,)
+    query_positions = cache_index + jnp.arange(query_len) # (T,)
+    # ex: max_seq_len = 6, cache_index = 2, query_len = 3
+    # key_positions = [0, 1, 2, 3, 4, 5]
+    # query_positions = [2, 3, 4]
+    # causal_mask = 
+    #          K0 K1 K2 K3 K4 K5
+    # Q2        T  T  T  F  F  F
+    # Q3        T  T  T  T  F  F
+    # Q4        T  T  T  T  T  F
+    causal_mask = (key_positions[None, :] <= query_positions[:, None]) # (T, S)
+    
+    return (
+        cache_valid_mask[:, None, None, :] # (B, 1, 1, S)
+        & causal_mask[None, None, :, :] # (1, 1, T, S)
+    ) # (B, 1, T, S), the second dim is for broadcasting to the number of attention heads
     # END Part 3.1
 
 
@@ -52,5 +69,28 @@ def gqa_attention(
           (from left-padding) must produce finite values (no NaN/Inf).
     """
     # BEGIN Part 3.2
-    raise NotImplementedError("Implement Part 3.2")
+    B, T, H, D = q.shape
+    H_kv = k_cache.shape[2] # num of groups
+    G = H // H_kv # size of each group
+    
+    q_grouped = q.reshape(B, T, H_kv, G, D) # (B, T, H_kv, G, D)
+    scores = jnp.einsum(
+        "btkgd,bskd->bkgts",
+        q_grouped,
+        k_cache,
+        preferred_element_type=jnp.float32
+    ) / jnp.sqrt(D) # (B, H_kv, G, T, S)
+    
+    mask = attn_mask[:, :, None, :, :] # (B, 1, 1, T, S)
+    scores = jnp.where(mask, scores, jnp.finfo(jnp.float32).min)
+    probs = jax.nn.softmax(scores, axis=-1)
+    
+    out = jnp.einsum(
+        "bkgts,bskd->btkgd",
+        probs,
+        v_cache
+    ) # (B, T, H_kv, G, D)
+    
+    out = out.reshape(B, T, H, D).astype(q.dtype) # (B, T, H, D)
+    return out
     # END Part 3.2

@@ -36,7 +36,10 @@ def rms_norm(x: jax.Array, weight: jax.Array, eps: float = 1e-6) -> jax.Array:
         Accumulate normalization in float32 and cast back to `x.dtype` (preserving bfloat16).
     """
     # BEGIN Part 1.1
-    raise NotImplementedError("Implement Part 1.1")
+    x_fp32 = x.astype(jnp.float32) # (B, T, d_model)
+    rms = jnp.sqrt(jnp.mean(x_fp32 ** 2, axis=-1, keepdims=True) + eps) # (B, T, 1)
+    out = (x_fp32 / rms) * weight
+    return out.astype(x.dtype)
     # END Part 1.1
 
 
@@ -62,7 +65,33 @@ def apply_rope(
         relative-position inner products.
     """
     # BEGIN Part 1.2
-    raise NotImplementedError("Implement Part 1.2")
+    # ROPE:
+    # 1. different token positions rotate the vectors by different angles
+    # 2. different dimension pairs rotate at different speeds
+    # cos[positions]: each integer in `positions` is replaced by a vector of length D/2 => (B, T, D/2)
+    c = cos[positions][:, :, None, :] # (B, T, 1, D/2)
+    s = sin[positions][:, :, None, :] # (B, T, 1, D/2)
+    
+    # split the vector into two halves
+    x_fp32 = x.astype(jnp.float32)
+    x1, x2 = jnp.split(x_fp32, 2, axis=-1) # x1.shape = x2.shape = (B, T, H, D/2)
+    
+    # rotate the vector
+    # ex: suppose the vector is x = [1, 2, 3, 4, 5, 6]
+    # 1. split it into two halves => x1 = [1, 2, 3], x2 = [4, 5, 6].
+    # 2. rotate 3 independent 2D pairs: (1, 4) by angle theta_0, (2, 5) by angle theta_1, (3, 6) by angle theta_2
+    # 
+    # Formula for rotating a 2D vector (a, b) by angle theta:
+    # - a' = a cos(theta) - b sin(theta)
+    # - b' = b cos(theta) + a sin(theta)
+    #
+    # => we get
+    # - y1 = x1 cos - x2 sin
+    # - y2 = x2 cos + x1 sin
+    y1 = x1 * c - x2 * s
+    y2 = x2 * c + x1 * s
+    
+    return jnp.concatenate([y1, y2], axis=-1).astype(x.dtype)
     # END Part 1.2
 
 
@@ -84,5 +113,9 @@ def swiglu_mlp(
         Output activations of shape [B, T, d_model].
     """
     # BEGIN Part 1.3
-    raise NotImplementedError("Implement Part 1.3")
+    # SWIGLU: y = (SILU(x W_gate) * (x W_up)) W_down
+    # - the gate `W_gate` controls how much information from each hidden feature passes through
+    gate = jax.nn.silu(x @ w_gate)
+    up = x @ w_up
+    return (gate * up) @ w_down
     # END Part 1.3
